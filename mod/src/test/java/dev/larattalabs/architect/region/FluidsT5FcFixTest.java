@@ -997,6 +997,15 @@ class FluidsT5FcFixTest {
 		}
 	}
 
+	@Test
+	void r3_item4_anEscapeDrainOfAnIrrigationBodyTakesItsBreachAcrossTheBorderToo() {
+		breach();
+		assertEquals(FluidTxns.Step.Kind.DONE, FluidTxns.escape(l, st, st.body("pool"), "unsettled", "unsettled", List.of()).kind());
+		for (long p : BREACH) {
+			assertEquals(AIR, w.get(p), "breach cell " + BlockPos.of(p) + " taken back by the escape's Ws (red: judged in each W, as the removal's)");
+		}
+	}
+
 	static final class Crash extends Error {
 		Crash(String at) {
 			super("TEST crash at " + at);

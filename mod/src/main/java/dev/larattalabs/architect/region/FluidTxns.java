@@ -418,7 +418,10 @@ public final class FluidTxns {
 		// (a record a T5Fc drain counted already, drained again: its first receipts hold the entitlement, so nothing is frozen twice)
 		Map<String, it.unimi.dsi.fastutil.longs.LongOpenHashSet> nd = st.drainReceipts != null ? Map.of() : RegionFluids.neverDelivered(fw, l, st);
 		int bound = st.bodies.stream().mapToInt(b -> b.settleTicks).max().orElse(0);
-		for (Effect.Builder w : drainEffects(st.order, l, group, flowing, nd)) {
+		// (round 3, irr-ingame-smoke item 4) each irrigation body's breach take judged once here, before any W writes (the removal's drain
+		// leaves no other body's cells alone: others empty, as its W passes them); each W carries its own chunk's cells
+		Map<String, it.unimi.dsi.fastutil.longs.LongOpenHashSet> bf = RegionFluids.breachesNow(fw, st, st.bodies, b -> new it.unimi.dsi.fastutil.longs.LongOpenHashSet());
+		for (Effect.Builder w : drainEffects(st.order, l, group, flowing, nd, bf)) {
 			c.plan(t, w);
 		}
 		c.plan(t, Effect.of("fluid.drained", EffectClass.R).data("region", l.rec().id).data("rid", l.rid()).data("flowing", flowing ? 1 : 0).data("bound",
@@ -668,12 +671,15 @@ public final class FluidTxns {
 	 * writes or ticks in ({@link RegionFluids#drainChunksOf}), each naming its body and its one chunk.
 	 */
 	static List<Effect.Builder> drainEffects(List<RegionFluids.Body> order, RegionsImpl.Live l, String group, boolean flowing) {
-		return drainEffects(order, l, group, flowing, Map.of());
+		return drainEffects(order, l, group, flowing, Map.of(), Map.of());
 	}
 
-	/** (fix round, P1-3) {@link #drainEffects}, each W with its chunk's frozen never-delivered cells ({@code u}: packed positions). */
+	/**
+	 * (fix round, P1-3) {@link #drainEffects}, each W with its chunk's frozen never-delivered cells ({@code u}: packed positions); (round 3)
+	 * and its chunk's frozen breach takes ({@code bf}, {@link #bfJson}).
+	 */
 	static List<Effect.Builder> drainEffects(List<RegionFluids.Body> order, RegionsImpl.Live l, String group, boolean flowing, Map<String,
-		it.unimi.dsi.fastutil.longs.LongOpenHashSet> nd) {
+		it.unimi.dsi.fastutil.longs.LongOpenHashSet> nd, Map<String, it.unimi.dsi.fastutil.longs.LongOpenHashSet> bf) {
 		RegionFluids.Regional st = RegionFluids.of(l);
 		List<Effect.Builder> out = new ArrayList<>();
 		for (int i = order.size() - 1; i >= 0; i--) {
@@ -691,10 +697,46 @@ public final class FluidTxns {
 						}
 					}
 				}
-				out.add(e.data("u", u));
+				out.add(e.data("u", u).data("bf", bfJson(bf, ck)));
 			}
 		}
 		return out;
+	}
+
+	/**
+	 * (round 3, irr-ingame-smoke item 4) A W's frozen breach takes ({@link RegionFluids#breachesNow}): body id -> its cells in chunk {@code ck},
+	 * sorted; a body with none there is left out. Present on every W planned since round 3 (an empty object: nothing to take there).
+	 */
+	static JsonObject bfJson(Map<String, it.unimi.dsi.fastutil.longs.LongOpenHashSet> bf, long ck) {
+		JsonObject o = new JsonObject();
+		for (var en : new TreeMap<>(bf).entrySet()) {
+			long[] cs = en.getValue().toLongArray();
+			java.util.Arrays.sort(cs);
+			JsonArray a = new JsonArray();
+			for (long p : cs) {
+				if (RegionFluids.chunkKey(p) == ck) {
+					a.add(p);
+				}
+			}
+			if (!a.isEmpty()) {
+				o.add(en.getKey(), a);
+			}
+		}
+		return o;
+	}
+
+	/** (round 3) A W's frozen breach takes, or null when its plan carries none (a W planned before round 3: judged live). */
+	static @Nullable Map<String, it.unimi.dsi.fastutil.longs.LongOpenHashSet> bfOf(Effect e) {
+		if (!(e.data().get("bf") instanceof JsonObject o)) {
+			return null;
+		}
+		Map<String, it.unimi.dsi.fastutil.longs.LongOpenHashSet> m = new java.util.HashMap<>();
+		for (var en : o.entrySet()) {
+			it.unimi.dsi.fastutil.longs.LongOpenHashSet c = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+			en.getValue().getAsJsonArray().forEach(x -> c.add(x.getAsLong()));
+			m.put(en.getKey(), c);
+		}
+		return m;
 	}
 
 	/** (T5Fc) {@link #drainEffects} as the unit reads it (bodies in write order; ids of the bodies). */
@@ -1085,7 +1127,14 @@ public final class FluidTxns {
 		if (e.data().get("u") instanceof JsonArray ua) {
 			ua.forEach(x -> u.add(x.getAsLong())); // (fix round, P1-3) the intent's frozen never-delivered cells of this chunk
 		}
-		Map<String, Object> f = RegionFluids.drainBodyChunk(w, level, l, st, b, cx, cz, group, e.data().get("flowing").getAsInt() == 1, held, u);
+		var wasB = RegionFluids.frozenBreach;
+		RegionFluids.frozenBreach = bfOf(e); // (round 3) the intent's breach take of this chunk (null: a W planned before, judged live)
+		Map<String, Object> f;
+		try {
+			f = RegionFluids.drainBodyChunk(w, level, l, st, b, cx, cz, group, e.data().get("flowing").getAsInt() == 1, held, u);
+		} finally {
+			RegionFluids.frozenBreach = wasB;
+		}
 		if (b.lava) {
 			// (round 2, TEST point, dev-armed only) the last lava drain W of this chunk applied: t5-drain-mixed halts here (+save), the pit's chunk
 			// drained with its receipt; after the receipt (P2-14)
@@ -1257,15 +1306,18 @@ public final class FluidTxns {
 					var wasF = RegionFluids.chunkFilter;
 					var wasT = RegionFluids.tickOnly;
 					var wasC = RegionFluids.drainCtx;
+					var wasB = RegionFluids.frozenBreach;
 					RegionFluids.chunkFilter = p -> RegionFluids.inChunk(p, cx, cz);
 					RegionFluids.tickOnly = RegionFluids.chunkFilter;
 					RegionFluids.drainCtx = dc;
+					RegionFluids.frozenBreach = bfOf(e); // (round 3) the intent's breach takes of this chunk (a lot's, an escape's)
 					try {
 						run.run(t, e, level, fw, l, st);
 					} finally {
 						RegionFluids.chunkFilter = wasF;
 						RegionFluids.tickOnly = wasT;
 						RegionFluids.drainCtx = wasC;
+						RegionFluids.frozenBreach = wasB;
 					}
 					dc.close();
 					String escBody = e.data().has("esc") && e.data().has("body") ? e.data().get("body").getAsString() : null;
@@ -2153,8 +2205,17 @@ public final class FluidTxns {
 		}
 		work.values().forEach(a -> a.forEach(x -> extra.add(x.getAsJsonArray().get(0).getAsLong())));
 		long[] chunks = footprint(st, all, extra.toLongArray());
-		return recordPerChunk(DRAIN, key, l, st, ck -> Effect.of("fluid.escape", EffectClass.W).data("body", b.id).data("why", why).data("typed", typed).data("at",
-			cells).data("closure", closure).data("abort", abort).data("noStrays", noStrays).data("esc", esc).data("work", work.getOrDefault(ck, new JsonArray())), Effect.of(
+		// (round 3, irr-ingame-smoke item 4) the drained bodies' breach takes judged once here, before any W writes (each with the others its
+		// drain leaves alone); a body drained without strays takes none
+		List<RegionFluids.Body> swept = new ArrayList<>();
+		for (RegionFluids.Body u : all) {
+			if (!abort.contains(new com.google.gson.JsonPrimitive(u.id)) && !noStrays.contains(new com.google.gson.JsonPrimitive(u.id))) {
+				swept.add(u);
+			}
+		}
+		Map<String, it.unimi.dsi.fastutil.longs.LongOpenHashSet> bf = fw == null ? null : RegionFluids.breachesNow(fw, st, swept, st::othersOf);
+		return recordPerChunk(DRAIN, key, l, st, ck -> withBf(Effect.of("fluid.escape", EffectClass.W).data("body", b.id).data("why", why).data("typed", typed).data("at",
+			cells).data("closure", closure).data("abort", abort).data("noStrays", noStrays).data("esc", esc).data("work", work.getOrDefault(ck, new JsonArray())), bf, ck), Effect.of(
 			"fluid.escaped", EffectClass.R).data("body", b.id).data("why", why).data("typed", typed).data("at", cells), chunks);
 	}
 
@@ -2277,9 +2338,18 @@ public final class FluidTxns {
 				bs.add(b);
 			}
 		});
-		return record(DRAIN, key, l, st, () -> Effect.of("fluid.lotdrain", EffectClass.W).data("lot", lotId).data("group", String.valueOf(l.rec().groupId)).data(
-			"bodies", idsJson(bodies)), Effect.of("fluid.lotdrained", EffectClass.R).data("lot", lotId).data("bodies", idsJson(bodies)), t -> {
+		// (round 3, irr-ingame-smoke item 4) the lot's breach takes judged once here, before any W writes (each with the others its drain
+		// leaves alone)
+		FluidWorld fw = worldFor(l);
+		Map<String, it.unimi.dsi.fastutil.longs.LongOpenHashSet> bf = fw == null ? null : RegionFluids.breachesNow(fw, st, bs, st::othersOf);
+		return record(DRAIN, key, l, st, ck -> withBf(Effect.of("fluid.lotdrain", EffectClass.W).data("lot", lotId).data("group", String.valueOf(l.rec().groupId))
+			.data("bodies", idsJson(bodies)), bf, ck), Effect.of("fluid.lotdrained", EffectClass.R).data("lot", lotId).data("bodies", idsJson(bodies)), t -> {
 			}, footprint(st, bs, new long[0]));
+	}
+
+	/** (round 3) {@code e} with chunk {@code ck}'s frozen breach takes ({@link #bfJson}); unchanged when none were judged ({@code bf} null). */
+	static Effect.Builder withBf(Effect.Builder e, @Nullable Map<String, it.unimi.dsi.fastutil.longs.LongOpenHashSet> bf, long ck) {
+		return bf == null ? e : e.data("bf", bfJson(bf, ck));
 	}
 
 	static final TxnKind.Adapter FLUID_LOTDRAIN = w("drain", (t, e, level, fw, l, st) -> {

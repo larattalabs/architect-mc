@@ -2609,8 +2609,11 @@ public final class RegionFluids {
 		// ((6c IRR, the batch's fix) an irrigation source's breach flow is judged before anything is written: once the source is air, its
 		// flow has no feeder left to tell it from a pond's or a player's)
 		int[] lot = strays ? st.irrigation.get(b.id) : null;
-		// ((T5Fc round 3) read through the drain's target: the level in game, the units' fluid world)
-		LongOpenHashSet breach = lot == null ? null : breachFlow(q -> t.get(BlockPos.of(q)), st, b, lot, others);
+		// ((T5Fc round 3) a per-chunk W planned with a frozen take uses it: judged once in the intent, before any W wrote, as the main-era
+		// drain judged it before its one pass. Live judgement (through the drain's target) only for a W planned without one)
+		var fb = frozenBreach;
+		LongOpenHashSet breach = lot == null ? null : fb != null ? fb.getOrDefault(b.id, new LongOpenHashSet()) : breachFlow(q -> t.get(BlockPos.of(q)), st, b,
+			lot, others);
 		for (long[] a : new long[][] {b.ice, b.cells}) {
 			for (long p : a) {
 				if (removal && drainSkips(b, p)) {
@@ -2808,6 +2811,32 @@ public final class RegionFluids {
 
 	/** (round 2, finding 3; server thread, an escape W's drain of its escaping body only) Extra stray candidates: its frozen census-named cells. */
 	static long @Nullable [] extraStrays;
+
+	/**
+	 * (T5Fc round 3; server thread, inside a per-chunk W planned with {@code bf}) The breach takes its intent froze: body id -> the cells of
+	 * its breach's flow ({@link #breachesNow}) in this W's chunk. Null: no frozen take (a W planned before round 3), judged live.
+	 */
+	static @Nullable Map<String, LongOpenHashSet> frozenBreach;
+
+	/**
+	 * (T5Fc round 3, irr-ingame-smoke item 4) Each irrigation body's breach flow ({@link #breachFlow}) judged now from {@code w}, before any W
+	 * of the txn writes: the per-chunk Ws then drain it chunk by chunk from this one judgement. Judged inside each W instead, a W after the
+	 * source's chunk's finds the source and the flow joining it already drained, and leaves the rest standing. {@code others}: the cells the
+	 * body's drain leaves alone (as its W passes them). Bodies with nothing written are skipped.
+	 */
+	static Map<String, LongOpenHashSet> breachesNow(FluidWorld w, Regional st, java.util.Collection<Body> bodies, java.util.function.Function<Body,
+		LongOpenHashSet> others) {
+		Map<String, LongOpenHashSet> out = new java.util.TreeMap<>();
+		for (Body b : bodies) {
+			int[] lot = st.irrigation.get(b.id);
+			BodyState bs = st.states.get(b.id);
+			if (lot == null || bs == null || bs.before.isEmpty()) {
+				continue;
+			}
+			out.put(b.id, breachFlow(w::get, st, b, lot, others.apply(b)));
+		}
+		return out;
+	}
 
 	/** (T5Fc fix round) A drain write the world refused (a hold): counted on the W's context, which then holds the W. */
 	static void noteRefused() {
