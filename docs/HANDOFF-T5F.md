@@ -62,3 +62,24 @@ Contract: the coordinator's T5F draft (side-session notes, architect-T5F-contrac
   passes there, bisect 54e5bd92..f8ba1e03 for item 4 (read the server log of green5 s1 for an escape/hold txn on the pad's bodies), fix, unit,
   rerun only that step; (3) then the coordinator's GPT check. Worktrees to remove after: `_work/architect-mc-T5F-red2`, the run dirs
   `_work/architect-mc-T5F-run`, `-run-s2`, `-run-src` (gate-run kept them after FAIL).
+
+## T5Fc round 3: state at stop (2026-11-28, stopped on the coordinator's word: resources)
+
+- **Cause of irr-ingame-smoke item 4 (E-flat 25), found:** eb9a8b7c (T5Fc part 1, the removal drain per (body, chunk)). Each per-chunk W
+  judged the irrigation breach (`breachFlow`) inside its own apply; W(600,566) drained f2's source and the flow next to it first, so
+  W(600,567) no longer reached the rest. The 25 leftover cells form a diamond, all in chunk z 567 (z >= 9072). Bisect: ffea3bd58 PASS 53/0
+  (`_work/architect-mc-T5F-runs/bisect-ffea`). The eb9a8b7c run (`bisect-eb9a`) was stopped by the coordinator, so it has no result.
+- **Fix done (dba0e6e2):** the breach take is judged once at plan time and frozen in the intent: `bf` on each W holds its own chunk's cells
+  (`RegionFluids.breachesNow`, `frozenBreach`). This covers the removal drain, the lot drain and the escape. A W planned without `bf`
+  judges live. Seam 8cf57b56: the breach is read and swept through the DrainTarget. Units `r3_item4_*` (3) fail on 8cf57b56 and on the
+  call-site revert, and pass at dba0e6e2.
+- **P2 1 and P2 2 done (514f3a7f; red-first units 8eceff99):**
+  - P2 1: an escape's census-named cells now seed the aborted body's stray take, and the dry fallback is gone.
+  - P2 2: each escape W now carries `wt`, the face neighbours in its own chunk of every frozen work cell, and ticks them.
+  - Units `r3_p2_*` (3): each fails when its call site is reverted.
+- **Mod suite:** 2024 tests, 0 failed, 1 skipped (at 514f3a7f).
+- **Next:**
+  1. The final in-game run on the head: irr-ingame-smoke plus the 10 t5 steps (ports 9050-9053, the T5F lock, `--no-cache`).
+  2. CONTRACT "Slice T5Fc round 3 as built", with the Crash safety and scope answers.
+  3. The coordinator's GPT check.
+  4. Remove the worktrees `_work/architect-mc-T5F-bisect` and `-red2` and the run dirs `-run`, `-run-s2`, `-run-src`.
