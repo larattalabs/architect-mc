@@ -1006,6 +1006,81 @@ class FluidsT5FcFixTest {
 		}
 	}
 
+	// ------------------------------------------------------------------ round 3, P2 1 and 2 (fix-check of 410aa668)
+
+	/**
+	 * A river head at x 13 (chunk 0,0), its current predicted west to x 12: its geometry ends at x 13, its watch box (grown 2) at x 15. Its
+	 * flow runs east past the geometry: x 14 (7) and 15 (6) inside the box, x 16 (1, chunk 1,0) outside it.
+	 */
+	static final String IR_RIVER2 = "{\"parts\":[{\"id\":\"rv\",\"stage\":\"fluids\",\"ops\":[{\"op\":\"fluid\",\"id\":\"rv\",\"part\":\"r\",\"fluid\":\"water\","
+		+ "\"level\":70,\"cells\":[[13,5,70,70]],\"predicted\":[[12,70,5,1]],\"settleTicks\":60,\"flow\":\"current\"}]}]}";
+	static final long RV_HEAD = BlockPos.asLong(13, 70, 5), RV14 = BlockPos.asLong(14, 70, 5), RV15 = BlockPos.asLong(15, 70, 5), RV16 = BlockPos.asLong(16, 70, 5);
+
+	void river2() {
+		RegionFluids.testFlowing = true;
+		region(IR_RIVER2, null);
+		w.put(RV_HEAD, WATER);
+		mark(RV_HEAD, "WROTE");
+		st.states.get("rv").before.put(RV_HEAD, "minecraft:air");
+		st.states.get("rv").state = "written";
+		assertTrue(st.flowingRegion());
+	}
+
+	/** P2 1: a census-named cell that only a player's water feeds is no stray of the body's: the abort leaves it (its attribution, not a dry 0). */
+	@Test
+	void r3_p2_1_anObservedCellFedOnlyByAPlayersSourceIsNotDried() {
+		river2();
+		long x = BlockPos.asLong(20, 70, 5), src = BlockPos.asLong(21, 70, 5);
+		w.put(src, WATER);
+		w.playerPlaced.add(src); // the player's source, never the region's
+		BlockState fed = RegionFluids.flowingState(net.minecraft.world.level.material.Fluids.WATER, 7);
+		w.put(x, fed); // undeclared: outside the river's cells, predictions and watch box; the census names it escaped
+		assertTrue(RegionFluids.save(l, st));
+		w.saveAll();
+		assertEquals(FluidTxns.Step.Kind.DONE, FluidTxns.escape(l, st, st.body("rv"), "escaped", "escaped", List.of(new long[] {20, 70, 5})).kind());
+		assertEquals(AIR, w.get(RV_HEAD), "the river aborted");
+		assertEquals(WATER, w.get(src), "the player's source stands");
+		assertEquals(fed, w.get(x), "the cell the player's source feeds keeps its water (red: appended to the abort's work with target 0, dried)");
+	}
+
+	/** P2 2: the abort's work past the geometry (x 15) has its destination tick at x 16 in chunk 1,0, also when chunk 1,0 is lost and replayed. */
+	@Test
+	void r3_p2_2_aLostDestinationChunkReplaysTheTickOfWorkPastTheGeometry() throws Exception {
+		river2();
+		w.put(RV14, RegionFluids.flowingState(net.minecraft.world.level.material.Fluids.WATER, 7));
+		w.put(RV15, RegionFluids.flowingState(net.minecraft.world.level.material.Fluids.WATER, 6));
+		w.put(RV16, RegionFluids.flowingState(net.minecraft.world.level.material.Fluids.WATER, 1)); // (its last cell: 1, so no foreign-only level reaches back)
+		assertTrue(RegionFluids.save(l, st));
+		w.saveAll();
+		boolean[] crashed = {false};
+		setStatic(dev.larattalabs.architect.journal.WorldJournal.class, "killProbe", (java.util.function.Consumer<String>) p -> {
+			if (!crashed[0] && p.endsWith("fluid.drain:drain") && w.get(RV15).isAir()) {
+				crashed[0] = true;
+				w.save(0, 0); // chunk 0,0's W (the head, x 14 and 15) durable with its receipt
+				throw new Crash(p);
+			}
+		});
+		try {
+			FluidTxns.escape(l, st, st.body("rv"), "unsettled", "unsettled", List.of());
+		} catch (Crash expected) {
+			// the crash after chunk 0,0's W
+		}
+		assertTrue(crashed[0], "the crash after chunk 0,0's W was reached");
+		setStatic(dev.larattalabs.architect.journal.WorldJournal.class, "killProbe", null);
+		TxnEntry t = open(FluidTxns.DRAIN);
+		assertNotNull(t, "the escape's intent is open");
+		boolean planned = t.effects().stream().anyMatch(e -> "fluid.escape".equals(e.op()) && chunk(e)[0] == 1 && chunk(e)[1] == 0);
+		assertTrue(planned, "chunk 1,0 has a W (the work's destination chunk)");
+		w.lose(1, 0); // chunk 1,0 lost: its ticks with it
+		assertFalse(w.ticksIn(1, 0).contains(RV16));
+		restart();
+		core.open().forEach(core::drive);
+		assertNull(open(FluidTxns.DRAIN), "the replay retired the escape");
+		assertEquals(AIR, w.get(RV15), "the work past the geometry written");
+		assertTrue(w.ticksIn(1, 0).contains(RV16), "the residual flow at x 16 is ticked by chunk 1,0's replayed W (red: its ticks came from the body's "
+			+ "geometry and esc only, and x 15 is neither)");
+	}
+
 	static final class Crash extends Error {
 		Crash(String at) {
 			super("TEST crash at " + at);
