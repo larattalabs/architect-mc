@@ -1324,6 +1324,7 @@ public final class FluidTxns {
 					for (RegionFluids.Body b : wBodies(e, st)) {
 						RegionFluids.tickBodyIn(fw, st, b, cx, cz, b.id.equals(escBody) ? escOf(e) : new long[0]); // (round 2) and the escape's observed cells
 					}
+					RegionFluids.tickCellsIn(fw, wtOf(e), cx, cz); // (round 3, P2 2) and the frozen work's destinations in this chunk (every body's work)
 					if (dc.refused > 0) {
 						throw new IllegalStateException("chunk " + cx + "," + cz + ": " + dc.refused + " cell(s) refused the drain (a hold): the drain waits");
 					}
@@ -2153,6 +2154,19 @@ public final class FluidTxns {
 		JsonArray noStrays = new JsonArray();
 		Map<Long, JsonArray> work = new java.util.HashMap<>();
 		FluidWorld fw = worldFor(l);
+		// (round 2, finding 3) the census-named cells of an escape, frozen: the escaping body's extra stray candidates in every W (each W writes
+		// its own chunk's), and the footprint (with their destination ticks). (round 3, P2 1) when it is aborted, they are attributed inside its
+		// abort's take (a cell only foreign water feeds stays out; a raised cell gets its foreign-only level), never appended with a dry target
+		JsonArray esc = new JsonArray();
+		it.unimi.dsi.fastutil.longs.LongArrayList extra = new it.unimi.dsi.fastutil.longs.LongArrayList();
+		if ("escaped".equals(why)) {
+			for (long[] c : at) {
+				long p = net.minecraft.core.BlockPos.asLong((int) c[0], (int) c[1], (int) c[2]);
+				esc.add(p);
+				extra.add(p);
+			}
+		}
+		long[] escCells = extra.toLongArray();
 		List<RegionFluids.Body> all = new ArrayList<>(RegionFluids.upstreamOf(st, b));
 		for (RegionFluids.Body u : all) {
 			closure.add(u.id);
@@ -2168,7 +2182,7 @@ public final class FluidTxns {
 			if (ab && fw != null && !us.before.isEmpty()) {
 				abort.add(u.id);
 				int oi = st.order.indexOf(u);
-				for (long[] c : RegionFluids.abortWork(fw, st, u, p -> true)) {
+				for (long[] c : RegionFluids.abortWork(fw, st, u, p -> true, self ? escCells : new long[0])) {
 					JsonArray one = new JsonArray();
 					one.add(c[0]);
 					one.add(oi);
@@ -2177,33 +2191,17 @@ public final class FluidTxns {
 				}
 			}
 		}
-		// (round 2, finding 3) the census-named cells of an escape, frozen: the escaping body's extra stray candidates in every W (each W writes
-		// its own chunk's), its abort's work when it is aborted, and the footprint (with their destination ticks)
-		JsonArray esc = new JsonArray();
-		it.unimi.dsi.fastutil.longs.LongArrayList extra = new it.unimi.dsi.fastutil.longs.LongArrayList();
-		if ("escaped".equals(why)) {
-			for (long[] c : at) {
-				long p = net.minecraft.core.BlockPos.asLong((int) c[0], (int) c[1], (int) c[2]);
-				esc.add(p);
-				extra.add(p);
-			}
-		}
-		if (abort.contains(new com.google.gson.JsonPrimitive(b.id))) {
-			int oi = st.order.indexOf(b);
-			java.util.Set<Long> inWork = new java.util.HashSet<>();
-			work.values().forEach(a -> a.forEach(x -> inWork.add(x.getAsJsonArray().get(0).getAsLong())));
-			for (JsonElement x : esc) {
-				long p = x.getAsLong();
-				if (!inWork.contains(p) && !b.ownSet().contains(p)) {
-					JsonArray one = new JsonArray();
-					one.add(p);
-					one.add(oi);
-					one.add(0);
-					work.computeIfAbsent(RegionFluids.chunkKey(p), k -> new JsonArray()).add(one);
-				}
-			}
-		}
 		work.values().forEach(a -> a.forEach(x -> extra.add(x.getAsJsonArray().get(0).getAsLong())));
+		// (round 3, P2 2) every work cell's tick destinations (itself and its face neighbours), whichever chunk's W writes it: each W carries
+		// the ones in its own chunk, so a lost destination chunk's replay ticks them again
+		Map<Long, java.util.TreeSet<Long>> dest = new java.util.HashMap<>();
+		work.values().forEach(a -> a.forEach(x -> {
+			long p = x.getAsJsonArray().get(0).getAsLong();
+			for (int d = -1; d < 6; d++) {
+				long q = d < 0 ? p : net.minecraft.core.BlockPos.offset(p, net.minecraft.core.Direction.values()[d]);
+				dest.computeIfAbsent(RegionFluids.chunkKey(q), k -> new java.util.TreeSet<>()).add(q);
+			}
+		}));
 		long[] chunks = footprint(st, all, extra.toLongArray());
 		// (round 3, irr-ingame-smoke item 4) the drained bodies' breach takes judged once here, before any W writes (each with the others its
 		// drain leaves alone); a body drained without strays takes none
@@ -2215,8 +2213,29 @@ public final class FluidTxns {
 		}
 		Map<String, it.unimi.dsi.fastutil.longs.LongOpenHashSet> bf = fw == null ? null : RegionFluids.breachesNow(fw, st, swept, st::othersOf);
 		return recordPerChunk(DRAIN, key, l, st, ck -> withBf(Effect.of("fluid.escape", EffectClass.W).data("body", b.id).data("why", why).data("typed", typed).data("at",
-			cells).data("closure", closure).data("abort", abort).data("noStrays", noStrays).data("esc", esc).data("work", work.getOrDefault(ck, new JsonArray())), bf, ck), Effect.of(
+			cells).data("closure", closure).data("abort", abort).data("noStrays", noStrays).data("esc", esc).data("work", work.getOrDefault(ck, new JsonArray())).data("wt", longsJson(dest.get(ck))), bf, ck), Effect.of(
 			"fluid.escaped", EffectClass.R).data("body", b.id).data("why", why).data("typed", typed).data("at", cells), chunks);
+	}
+
+	/** (round 3) Positions as a JSON array (none: empty). */
+	static JsonArray longsJson(java.util.@Nullable Collection<Long> ps) {
+		JsonArray a = new JsonArray();
+		if (ps != null) {
+			ps.forEach(a::add);
+		}
+		return a;
+	}
+
+	/** (round 3, P2 2) An escape W's frozen tick destinations in its chunk ({@code wt}), or an empty array (a W planned before round 3). */
+	static long[] wtOf(Effect e) {
+		if (!(e.data().get("wt") instanceof JsonArray a)) {
+			return new long[0];
+		}
+		long[] out = new long[a.size()];
+		for (int i = 0; i < out.length; i++) {
+			out[i] = a.get(i).getAsLong();
+		}
+		return out;
 	}
 
 	/** (round 2, finding 3) An escape W's frozen observed cells ({@code esc}), or an empty array (any other W, or one planned before). */

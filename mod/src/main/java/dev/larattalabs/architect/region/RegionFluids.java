@@ -4839,6 +4839,16 @@ public final class RegionFluids {
 
 	/** (8c fix round) {@link #strayTake} over one body only ({@code only}), or every written body (null). */
 	static java.util.List<long[]> strayTake(Regional st, java.util.function.LongFunction<@Nullable Wet> at, java.util.function.LongPredicate loaded, @Nullable Body only) {
+		return strayTake(st, at, loaded, only, new long[0]);
+	}
+
+	/**
+	 * (T5Fc round 3, P2 1) {@link #strayTake} with {@code observed}: cells the census named escaped from body {@code only}, seeded into its
+	 * take with the box grown to hold them, so they are attributed by the same rule (connected to the body's flow or holding what wasn't
+	 * there, less every cell fed from water that isn't the region's): a cell only a player's water feeds stays out.
+	 */
+	static java.util.List<long[]> strayTake(Regional st, java.util.function.LongFunction<@Nullable Wet> at, java.util.function.LongPredicate loaded, @Nullable Body only,
+		long[] observed) {
 		java.util.List<long[]> out = new ArrayList<>();
 		LongOpenHashSet seen = new LongOpenHashSet();
 		for (int i = st.order.size() - 1; i >= 0; i--) {
@@ -4856,6 +4866,15 @@ public final class RegionFluids {
 				}
 			}
 			int[] wb = b.watchBox();
+			if (b == only) {
+				for (long p : observed) {
+					if (loaded.test(p) && !foreign.contains(p)) {
+						seeds.add(p);
+						int x = BlockPos.getX(p), y = BlockPos.getY(p), z = BlockPos.getZ(p);
+						wb = new int[] {Math.min(wb[0], x), Math.min(wb[1], y), Math.min(wb[2], z), Math.max(wb[3], x), Math.max(wb[4], y), Math.max(wb[5], z)};
+					}
+				}
+			}
 			LongOpenHashSet take = breachTake(List.of(b.cells, seeds.toLongArray()), b.ownSet(), foreign, wb, at, BREACH_MAX);
 			for (long p : take) {
 				if (seen.add(p)) {
@@ -5018,12 +5037,33 @@ public final class RegionFluids {
 	 * body's order index and target ({@link #strayWork}). An escape's plan freezes it in its intent, so no W judges a half-drained world.
 	 */
 	static long[][] abortWork(FluidWorld w, Regional st, Body b, java.util.function.LongPredicate loaded) {
+		return abortWork(w, st, b, loaded, new long[0]);
+	}
+
+	/** (T5Fc round 3, P2 1) {@link #abortWork} with an escape's census-named cells attributed in the same take ({@link #strayTake}'s observed). */
+	static long[][] abortWork(FluidWorld w, Regional st, Body b, java.util.function.LongPredicate loaded, long[] observed) {
 		java.util.function.LongFunction<@Nullable Wet> at = k -> {
 			BlockState s0 = w.get(k);
 			FluidState f = s0.getFluidState();
 			return f.isEmpty() || !f.getType().isSame(b.source()) ? null : new Wet(f.getAmount(), f.isSource(), s0.getBlock() instanceof LiquidBlock);
 		};
-		return strayWork(st, strayTake(st, at, loaded, b), at);
+		return strayWork(st, strayTake(st, at, loaded, b, observed), at);
+	}
+
+	/** (T5Fc round 3, P2 2) A W's frozen tick destinations in chunk {@code (cx, cz)}: each one holding fluid gets a fluid tick. Returns the ticks. */
+	static int tickCellsIn(FluidWorld w, long[] cells, int cx, int cz) {
+		int n = 0;
+		for (long q : cells) {
+			if (!inChunk(q, cx, cz)) {
+				continue;
+			}
+			FluidState f = w.get(q).getFluidState();
+			if (!f.isEmpty()) {
+				w.tick(q, f.getType());
+				n++;
+			}
+		}
+		return n;
 	}
 
 	/** (T5Fc fix round, P2-7) The abort's writes from its frozen {@code work}: the sources, then the taken cells, only where {@code in} accepts. */

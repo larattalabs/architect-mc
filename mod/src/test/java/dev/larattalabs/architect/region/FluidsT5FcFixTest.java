@@ -1043,6 +1043,18 @@ class FluidsT5FcFixTest {
 		assertEquals(fed, w.get(x), "the cell the player's source feeds keeps its water (red: appended to the abort's work with target 0, dried)");
 	}
 
+	/** P2 1, the other half: a census-named cell of the river's own flow (no foreign feeder) outside its watch box is still taken by the abort. */
+	@Test
+	void r3_p2_1_anObservedCellOfTheBodysOwnFlowIsStillTakenByTheAbort() {
+		river2();
+		long x = BlockPos.asLong(20, 70, 5);
+		w.put(x, RegionFluids.flowingState(net.minecraft.world.level.material.Fluids.WATER, 7)); // a lone flowing cell, nothing feeds it now
+		assertTrue(RegionFluids.save(l, st));
+		w.saveAll();
+		assertEquals(FluidTxns.Step.Kind.DONE, FluidTxns.escape(l, st, st.body("rv"), "escaped", "escaped", List.of(new long[] {20, 70, 5})).kind());
+		assertEquals(AIR, w.get(x), "the census-named cell is attributed to the river and taken (red: neither seeded nor appended, it stays)");
+	}
+
 	/** P2 2: the abort's work past the geometry (x 15) has its destination tick at x 16 in chunk 1,0, also when chunk 1,0 is lost and replayed. */
 	@Test
 	void r3_p2_2_aLostDestinationChunkReplaysTheTickOfWorkPastTheGeometry() throws Exception {
