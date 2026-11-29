@@ -2609,7 +2609,8 @@ public final class RegionFluids {
 		// ((6c IRR, the batch's fix) an irrigation source's breach flow is judged before anything is written: once the source is air, its
 		// flow has no feeder left to tell it from a pond's or a player's)
 		int[] lot = strays ? st.irrigation.get(b.id) : null;
-		LongOpenHashSet breach = lot == null ? null : breachFlow(level, st, b, lot, others);
+		// ((T5Fc round 3) read through the drain's target: the level in game, the units' fluid world)
+		LongOpenHashSet breach = lot == null ? null : breachFlow(q -> t.get(BlockPos.of(q)), st, b, lot, others);
 		for (long[] a : new long[][] {b.ice, b.cells}) {
 			for (long p : a) {
 				if (removal && drainSkips(b, p)) {
@@ -2680,7 +2681,7 @@ public final class RegionFluids {
 			}
 			// ((6c IRR) an irrigation source: its breach's flow over its own field too)
 			if (breach != null) {
-				n += sweepBreach(level, st, b, bs, breach, held);
+				n += sweepBreach(t, st, b, bs, breach, held);
 			}
 		}
 		if (level != null && !written.isEmpty()) {
@@ -3003,24 +3004,23 @@ public final class RegionFluids {
 	 * cells {@link #breachFlow} judged this body's before the drain wrote anything, each to the region's record (else air): no orphan
 	 * water. Counted in {@link BodyState#breached}.
 	 */
-	static int sweepBreach(ServerLevel level, Regional st, Body b, BodyState bs, LongOpenHashSet take, java.util.function.LongPredicate held) {
+	static int sweepBreach(DrainTarget t, Regional st, Body b, BodyState bs, LongOpenHashSet take, java.util.function.LongPredicate held) {
 		Fluid src = b.source();
 		long[] cells = take.toLongArray();
 		java.util.Arrays.sort(cells);
 		int n = 0;
 		for (long k : cells) {
 			BlockPos p = BlockPos.of(k);
-			BlockState now = level.getBlockState(p);
+			BlockState now = t.get(p);
 			FluidState f = now.getFluidState();
 			if (!(now.getBlock() instanceof LiquidBlock) || f.isSource() || !f.getType().isSame(src) || held.test(k)) {
 				continue; // (a stray pass took it already, or it changed; or another entry holds it on top)
 			}
 			String was = beforeAny(st, k);
-			if (dev.larattalabs.architect.placed.Placed.set(level, p, was == null ? Blocks.AIR.defaultBlockState() : parse(was), Block.UPDATE_CLIENTS
-				| Block.UPDATE_SKIP_ALL_SIDEEFFECTS)) {
+			BlockState to = was == null ? Blocks.AIR.defaultBlockState() : parse(was);
+			t.set(p, to, Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_ALL_SIDEEFFECTS); // ((T5Fc round 3) through the drain's target: a refusal is noted there)
+			if (t.get(p) == to) {
 				n++;
-			} else {
-				noteRefused(); // (T5Fc fix round)
 			}
 		}
 		bs.breached += n;
@@ -3033,14 +3033,14 @@ public final class RegionFluids {
 	 * {@link #BREACH_REACH} and from 12 under its floor to 1 over it. Water there before the realise ({@code fluidBefore}) and another
 	 * body's cells are never taken, and they feed nothing of this body's.
 	 */
-	static LongOpenHashSet breachFlow(ServerLevel level, Regional st, Body b, int[] lot, LongOpenHashSet others) {
+	static LongOpenHashSet breachFlow(java.util.function.LongFunction<BlockState> get, Regional st, Body b, int[] lot, LongOpenHashSet others) {
 		Fluid src = b.source();
 		LongOpenHashSet foreign = new LongOpenHashSet(others);
 		foreign.addAll(st.fluidBefore.keySet());
 		java.util.List<long[]> seeds = List.of(b.cells, b.shell, b.watch);
 		int[] box = {lot[0] - BREACH_REACH, lot[4] - 12, lot[1] - BREACH_REACH, lot[2] + BREACH_REACH, lot[4] + 1, lot[3] + BREACH_REACH};
 		return breachTake(seeds, new LongOpenHashSet(b.cells), foreign, box, k -> {
-			BlockState s = level.getBlockState(BlockPos.of(k));
+			BlockState s = get.apply(k);
 			FluidState f = s.getFluidState();
 			return f.isEmpty() || !f.getType().isSame(src) ? null : new Wet(f.getAmount(), f.isSource(), s.getBlock() instanceof LiquidBlock);
 		}, BREACH_MAX);

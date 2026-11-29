@@ -923,6 +923,80 @@ class FluidsT5FcFixTest {
 	// ------------------------------------------------------------------ the core's environment
 
 	/** A crash: an Error, so the core's own catch of an effect's refusal never swallows it. */
+	// ================================================================== round 3 (irr-ingame-smoke item 4: a breach's flow across a chunk border)
+
+	/**
+	 * An irrigation source at x 13 (chunk 0,0) of lot f (x 8..15, z 6..12, floor 60); a player broke its east side, and the breach's flow runs
+	 * east at y 60, z 9: x 14 and 15 in chunk 0,0, x 16 and 17 in chunk 1,0.
+	 */
+	static final String IR_IRR = "{\"parts\":[{\"id\":\"pool\",\"stage\":\"fluids\",\"ops\":[{\"op\":\"fluid\",\"id\":\"pool\",\"part\":\"p\",\"fluid\":\"water\","
+		+ "\"level\":60,\"cells\":[[13,9,60,60]],\"shell\":[[12,9,59,60]],\"settleTicks\":35}]}],\"lots\":[{\"id\":\"f\",\"box\":{\"minX\":8,\"minZ\":6,"
+		+ "\"maxX\":15,\"maxZ\":12},\"floorY\":60,\"irrigation\":{\"bodies\":[\"pool\"]}}]}";
+	static final long IRR_SRC = BlockPos.asLong(13, 60, 9);
+	static final long[] BREACH = {BlockPos.asLong(14, 60, 9), BlockPos.asLong(15, 60, 9), BlockPos.asLong(16, 60, 9), BlockPos.asLong(17, 60, 9)};
+
+	/** The irrigation source written and settled, then its breach's flow standing (levels 1 to 4 east of it); every chunk saved. */
+	void breach() {
+		region(IR_IRR, null);
+		assertNotNull(st.irrigation.get("pool"), "the IR's lot names the pool an irrigation body");
+		w.put(IRR_SRC, WATER);
+		mark(IRR_SRC, "WROTE");
+		st.states.get("pool").before.put(IRR_SRC, "minecraft:air");
+		st.states.get("pool").state = "settled";
+		for (int i = 0; i < BREACH.length; i++) {
+			w.put(BREACH[i], RegionFluids.flowingState(net.minecraft.world.level.material.Fluids.WATER, 7 - i));
+		}
+		assertTrue(RegionFluids.save(l, st));
+		w.saveAll();
+	}
+
+	@Test
+	void r3_item4_aBreachsFlowAcrossAChunkBorderIsTakenBackByTheRemovalDrain() {
+		breach();
+		for (long p : BREACH) {
+			assertFalse(st.body("pool").predicted.containsKey(p), "a breach cell is no predicted cell (the stray pass would take it anyway)");
+		}
+		assertEquals(FluidTxns.Step.Kind.DONE, drain().kind());
+		assertEquals(AIR, w.get(IRR_SRC));
+		for (long p : BREACH) {
+			assertEquals(AIR, w.get(p), "breach cell " + BlockPos.of(p) + " taken back (red: chunk 1,0's W judged the breach after chunk 0,0's W drained "
+				+ "the source and the flow joining it: the rest was no longer reached)");
+		}
+	}
+
+	@Test
+	void r3_item4_theBreachIsFrozenInTheIntentAndALostChunkReplaysIt() throws Exception {
+		breach();
+		boolean[] crashed = {false};
+		setStatic(dev.larattalabs.architect.journal.WorldJournal.class, "killProbe", (java.util.function.Consumer<String>) p -> {
+			if (!crashed[0] && p.endsWith("fluid.drain:drain") && w.get(IRR_SRC) == AIR) {
+				crashed[0] = true;
+				w.save(0, 0); // chunk 0,0's W (the source and x 14, 15) durable with its receipt; chunk 1,0 lost
+				throw new Crash(p);
+			}
+		});
+		try {
+			drain();
+		} catch (Crash expected) {
+			// the crash after chunk 0,0's W
+		}
+		assertTrue(crashed[0], "the crash after chunk 0,0's W was reached");
+		setStatic(dev.larattalabs.architect.journal.WorldJournal.class, "killProbe", null);
+		w.lose(1, 0);
+		assertEquals(RegionFluids.flowingState(net.minecraft.world.level.material.Fluids.WATER, 5), w.get(BREACH[2]), "chunk 1,0 as saved: the flow stands");
+		restart();
+		for (int i = 0; i < 4 && (RegionFluids.needsDrain(l, st) || !core.open().isEmpty()); i++) {
+			if (RegionFluids.needsDrain(l, st) && core.open().isEmpty()) {
+				drain();
+			}
+			core.open().forEach(core::drive);
+		}
+		for (long p : BREACH) {
+			assertEquals(AIR, w.get(p), "breach cell " + BlockPos.of(p) + " taken back by the replay (red: the replay judged the breach again, with the "
+				+ "source gone)");
+		}
+	}
+
 	static final class Crash extends Error {
 		Crash(String at) {
 			super("TEST crash at " + at);
